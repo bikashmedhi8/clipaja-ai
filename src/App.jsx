@@ -20,6 +20,19 @@ export default function App() {
   const [clips, setClips] = useState([]);
   const [youtubeURL, setYoutubeURL] = useState("");
   const [youtubeVideoId, setYoutubeVideoId] = useState("");
+  const [videoLayout, setVideoLayout] = useState("fill");
+  // Pengaturan Subtitle
+const [subtitleText, setSubtitleText] = useState("Tulis subtitle di sini...");
+const [subtitleTemplate, setSubtitleTemplate] = useState("classic");
+const [subtitleFontSize, setSubtitleFontSize] = useState(28);
+const [subtitleColor, setSubtitleColor] = useState("#FFFFFF");
+const [subtitlePosition, setSubtitlePosition] = useState("bottom");
+const [subtitleBackground, setSubtitleBackground] = useState("#000000");
+const [subtitleBold, setSubtitleBold] = useState(true);
+const [subtitleOutline, setSubtitleOutline] = useState(true);
+const [isTranscribing, setIsTranscribing] = useState(false);
+const [transcriptionSegments, setTranscriptionSegments] = useState([]);
+const [transcriptionError, setTranscriptionError] = useState("");
 
   useEffect(() => {
     const ffmpeg = ffmpegRef.current;
@@ -132,7 +145,7 @@ async function findScenes() {
       await fetchFile(file)
     );
 
-    await ffmpeg.exec([
+   await ffmpeg.exec([ 
       "-i", "scene_input.mp4",
       "-vf", "select='gt(scene,0.20)',showinfo",
       "-vsync", "vfr",
@@ -200,10 +213,32 @@ setClips(recommendations);
       await fetchFile(file)
     );
 
+    
+const videoFilters =
+  videoLayout === "blur"
+    ? [
+        "-filter_complex",
+        "[0:v]split=2[bg][fg];[bg]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=20:10[bg2];[fg]scale=1080:1920:force_original_aspect_ratio=decrease[fg2];[bg2][fg2]overlay=(W-w)/2:(H-h)/2[v]",
+        "-map", "[v]",
+        "-map", "0:a?",
+      ]
+    : videoLayout === "split"
+    ? [
+        "-filter_complex",
+        "[0:v]split=2[top][bottom];[top]scale=1080:960:force_original_aspect_ratio=increase,crop=1080:960[top2];[bottom]scale=1080:960:force_original_aspect_ratio=increase,crop=1080:960[bottom2];[top2][bottom2]vstack=inputs=2[v]",
+        "-map", "[v]",
+        "-map", "0:a?",
+      ]
+   : [
+    "-vf",
+    "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920",
+  ];
+
     await ffmpeg.exec([
   "-i", "recommended_input.mp4",
   "-ss", String(clip.start),
   "-t", String(clip.duration),
+  ...videoFilters,
       "-c:v", "libx264",
       "-c:a", "aac",
       "-preset", "ultrafast",
@@ -283,7 +318,8 @@ async function cutVideo() {
     }
 
     const startTime = Number(start);
-    const clipDuration = Number(duration);
+    const endTime = Number(start) + Number(duration);
+    const clipDuration = endTime - startTime;
 
     if (
       !Number.isFinite(startTime) ||
@@ -317,24 +353,44 @@ async function cutVideo() {
       const outputName = "clipaja_output.mp4";
 
       await ffmpeg.writeFile(inputName, await fetchFile(file));
+      const manualVideoFilters =
+  videoLayout === "blur"
+    ? [
+        "-filter_complex",
+        "[0:v]split=2[bg][fg];[bg]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=20:10[bg2];[fg]scale=1080:1920:force_original_aspect_ratio=decrease[fg2];[bg2][fg2]overlay=(W-w)/2:(H-h)/2[v]",
+        "-map", "[v]",
+        "-map", "0:a?",
+      ]
+    : videoLayout === "split"
+    ? [
+        "-filter_complex",
+        "[0:v]split=2[top][bottom];[top]scale=1080:960:force_original_aspect_ratio=increase,crop=1080:960[top2];[bottom]scale=1080:960:force_original_aspect_ratio=increase,crop=1080:960[bottom2];[top2][bottom2]vstack=inputs=2[v]",
+        "-map", "[v]",
+        "-map", "0:a?",
+      ]
+   : [
+    "-vf",
+    "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920",
+  ];
 
       await ffmpeg.exec([
-        "-ss",
-        String(startTime),
-        "-i",
-        inputName,
-        "-t",
-        String(clipDuration),
-        "-c:v",
-        "libx264",
-        "-preset",
-        "ultrafast",
-        "-c:a",
-        "aac",
-        "-movflags",
-        "+faststart",
-        outputName,
-      ]);
+  "-ss",
+  String(startTime),
+  "-i",
+  inputName,
+  "-t",
+  String(clipDuration),
+  ...manualVideoFilters,
+  "-c:v",
+  "libx264",
+  "-preset",
+  "ultrafast",
+  "-c:a",
+  "aac",
+  "-movflags",
+  "+faststart",
+  outputName,
+]);
 
       const data = await ffmpeg.readFile(outputName);
       const blob = new Blob([data], { type: "video/mp4" });
@@ -351,6 +407,74 @@ async function cutVideo() {
       setLoading(false);
     }
   }
+  async function transcribeVideo() {
+  if (!file) {
+    setTranscriptionError("Pilih video terlebih dahulu.");
+    return;
+  }
+
+  setIsTranscribing(true);
+  setTranscriptionError("");
+  setMessage("Menyiapkan audio untuk subtitle...");
+
+  try {
+    await loadFFmpeg();
+
+    const ffmpeg = ffmpegRef.current;
+    const inputName = "subtitle_input.mp4";
+    const audioName = "subtitle_audio.mp3";
+
+    await ffmpeg.writeFile(inputName, await fetchFile(file));
+
+    await ffmpeg.exec([
+      "-i", inputName,
+      "-vn",
+      "-ac", "1",
+      "-ar", "16000",
+      "-b:a", "48k",
+      audioName,
+    ]);
+
+    const audioData = await ffmpeg.readFile(audioName);
+    const audioBlob = new Blob([audioData], {
+      type: "audio/mpeg",
+    });
+
+    const formData = new FormData();
+    formData.append("file", audioBlob, "audio.mp3");
+
+    setMessage("Mengirim audio untuk dibuat subtitle...");
+
+    const response = await fetch("/api/transcribe", {
+      method: "POST",
+      body: formData,
+    });
+
+    const result = await response.json();
+
+    if (!response.ok) {
+      throw new Error(result.error || "Transkripsi gagal.");
+    }
+
+    setTranscriptionSegments(result.segments || []);
+    setSubtitleText(
+      (result.segments || [])
+        .map((segment) => segment.text)
+        .join(" ")
+    );
+
+    setMessage("Subtitle otomatis berhasil dibuat!");
+
+    await ffmpeg.deleteFile(inputName);
+    await ffmpeg.deleteFile(audioName);
+  } catch (error) {
+    console.error(error);
+    setTranscriptionError(error.message);
+    setMessage("Gagal membuat subtitle otomatis.");
+  } finally {
+    setIsTranscribing(false);
+  }
+}
 
   return (
     <main className="app">
@@ -447,20 +571,406 @@ async function cutVideo() {
           <>
             <p><strong>{file.name}</strong></p>
             <video ref={videoRef} src={videoURL} controls />
-
-            <div className="controls">
-              <label>
-                Waktu mulai (detik)
-                <input type="number" min="0" step="0.1" value={start}
-                  onChange={(e) => setStart(e.target.value)} />
-              </label>
-              <label>
-                Durasi potongan (detik)
-                <input type="number" min="0.1" step="0.1" value={duration}
-                  onChange={(e) => setDuration(e.target.value)} />
-              </label>
-            </div>
             
+            <div className="controls">
+             <label>
+  Waktu mulai (detik)
+  <input
+    type="number"
+    min="0"
+    step="0.1"
+    value={start}
+    onChange={(e) => setStart(e.target.value)}
+  />
+</label>
+
+<label>
+  Waktu selesai (detik)
+  <input
+    type="number"
+    min="0.1"
+    step="0.1"
+    value={Number(start) + Number(duration)}
+    onChange={(e) => setDuration(Number(e.target.value) - Number(start))}
+  />
+</label>
+</div>
+<div style={{ margin: "20px 0" }}>
+  <h3>🎬 Pilihan Tampilan Video</h3>
+
+  <div style={{
+    display: "flex",
+    flexWrap: "wrap",
+    gap: "10px"
+  }}>
+    <button onClick={() => setVideoLayout("fill")}>
+      Full Screen
+    </button>
+
+    <button onClick={() => setVideoLayout("blur")}>
+      Blur Background
+    </button>
+
+    <button onClick={() => setVideoLayout("split")}>
+      Split Screen
+    </button>
+
+  </div>
+
+  <p>
+    Tampilan dipilih: {videoLayout}
+  </p>
+</div>
+
+<div style={{
+  display: "grid",
+  gridTemplateColumns: "260px minmax(0, 1fr)",
+  gap: "20px",
+  margin: "24px 0",
+  padding: "20px",
+  background: "#111116",
+  color: "#fff",
+  borderRadius: "16px",
+  border: "1px solid #30303a"
+}}>
+  {/* PANEL PENGATURAN */}
+  <div>
+    <h3 style={{ marginTop: 0 }}>Pengaturan Tampilan</h3>
+    <p style={{ color: "#aaa", fontSize: "13px" }}>
+      Pilih layout video
+    </p>
+
+    {[
+      ["fill", "Full Screen"],
+      ["blur", "Blur Background"],
+      ["split", "Split Screen"],
+    ].map(([value, label]) => (
+      <button
+        key={value}
+        onClick={() => setVideoLayout(value)}
+        style={{
+          display: "block",
+          width: "100%",
+          padding: "12px",
+          marginBottom: "9px",
+          borderRadius: "9px",
+          border: videoLayout === value
+            ? "1px solid #9b7cff"
+            : "1px solid #393943",
+          background: videoLayout === value
+            ? "#39266a"
+            : "#202027",
+          color: "#fff",
+          textAlign: "left",
+          cursor: "pointer"
+        }}
+      >
+        {label}
+      </button>
+    ))}
+
+    <p style={{
+      marginTop: "20px",
+      fontSize: "12px",
+      color: "#aaa"
+    }}>
+      Rasio video: 9:16
+    </p>
+   
+  </div>
+
+  {/* PANEL PREVIEW */}
+  {/* PANEL CUSTOM SUBTITLE */}
+<div style={{
+  background: "#08080b",
+  borderRadius: "12px",
+  padding: "18px",
+  minWidth: 0
+}}>
+  <h3>🎨 Custom Subtitle</h3>
+
+  <label>Isi Subtitle</label>
+  <textarea
+    value={subtitleText}
+    onChange={(e) => setSubtitleText(e.target.value)}
+    style={{
+      width: "100%",
+      minHeight: "70px",
+      padding: "10px",
+      boxSizing: "border-box"
+    }}
+  />
+<button
+  onClick={transcribeVideo}
+  disabled={isTranscribing || !file}
+  style={{
+    width: "100%",
+    padding: "12px",
+    marginTop: "10px",
+    background: "#7c3aed",
+    color: "white",
+    border: "none",
+    borderRadius: "8px",
+    cursor: "pointer"
+  }}
+>
+  {isTranscribing ? "Sedang Membuat Subtitle..." : "✨ Buat Subtitle Otomatis"}
+</button>
+
+{transcriptionError && (
+  <p style={{ color: "#ff5555" }}>{transcriptionError}</p>
+)}
+  <label>Template Subtitle</label>
+  <select
+    value={subtitleTemplate}
+    onChange={(e) => setSubtitleTemplate(e.target.value)}
+    style={{ width: "100%", padding: "10px" }}
+  >
+    <option value="classic">Classic Bold</option>
+    <option value="yellow">Viral Yellow</option>
+    <option value="box">Clean Box</option>
+    <option value="neon">Neon Glow</option>
+    <option value="minimal">Minimal Aesthetic</option>
+    <option value="pink">Pink Pop</option>
+    <option value="podcast">Podcast Pro</option>
+    <option value="cinematic">Cinematic</option>
+    <option value="highlight">Word Highlight</option>
+    <option value="karaoke">Karaoke</option>
+    <option value="gaming">Gaming</option>
+    <option value="typewriter">Typewriter</option>
+  </select>
+  <br /><br />
+
+<label>Ukuran Teks: {subtitleFontSize}px</label>
+<input
+  type="range"
+  min="14"
+  max="60"
+  value={subtitleFontSize}
+  onChange={(e) => setSubtitleFontSize(Number(e.target.value))}
+/>
+
+<br /><br />
+
+<label>Warna Teks</label>
+<input
+  type="color"
+  value={subtitleColor}
+  onChange={(e) => setSubtitleColor(e.target.value)}
+/>
+
+<br /><br />
+
+<label>Warna Background</label>
+<input
+  type="color"
+  value={subtitleBackground}
+  onChange={(e) => setSubtitleBackground(e.target.value)}
+/>
+
+<br /><br />
+
+<label>Posisi Subtitle</label>
+<select
+  value={subtitlePosition}
+  onChange={(e) => setSubtitlePosition(e.target.value)}
+>
+  <option value="top">Atas</option>
+  <option value="center">Tengah</option>
+  <option value="bottom">Bawah</option>
+</select>
+
+<br /><br />
+
+<label>
+  <input
+    type="checkbox"
+    checked={subtitleBold}
+    onChange={(e) => setSubtitleBold(e.target.checked)}
+  />
+  Teks Tebal
+</label>
+
+<br />
+
+<label>
+  <input
+    type="checkbox"
+    checked={subtitleOutline}
+    onChange={(e) => setSubtitleOutline(e.target.checked)}
+  />
+  Outline Hitam
+</label>
+</div>
+
+  <div style={{
+    background: "#08080b",
+    borderRadius: "12px",
+    padding: "18px",
+    minWidth: 0
+  }}>
+    <h3 style={{ marginTop: 0 }}>Live Preview</h3>
+
+    <div style={{
+      width: "100%",
+      maxWidth: "300px",
+      aspectRatio: "9 / 16",
+      margin: "auto",
+      position: "relative",
+      overflow: "hidden",
+      background: "#000",
+      borderRadius: "14px",
+      border: "1px solid #555"
+    }}>
+      {videoLayout === "blur" && (
+        <video
+          src={videoURL}
+          muted
+          autoPlay
+          loop
+          playsInline
+          style={{
+            position: "absolute",
+            inset: 0,
+            width: "100%",
+            height: "100%",
+            objectFit: "cover",
+            filter: "blur(18px)",
+            transform: "scale(1.2)"
+          }}
+        />
+      )}
+
+      {videoLayout === "split" ? (
+  <>
+    {/* VIDEO BAGIAN ATAS */}
+    <video
+      src={videoURL}
+      muted
+      autoPlay
+      loop
+      playsInline
+      style={{
+        position: "absolute",
+        top: 0,
+        left: 0,
+        width: "100%",
+        height: "50%",
+objectFit: "cover",
+display: "block",
+margin: 0,
+padding: 0,
+borderRadius: 0
+      }}
+    />
+
+    {/* VIDEO BAGIAN BAWAH */}
+    <video
+      src={videoURL}
+      muted
+      autoPlay
+      loop
+      playsInline
+      style={{
+        position: "absolute",
+        top: "50%",
+        left: 0,
+        width: "100%",
+        height: "50%",
+        objectFit: "cover",
+display: "block",
+margin: 0,
+padding: 0,
+borderRadius: 0
+      }}
+    />
+  </>
+) : (
+  <video
+    src={videoURL}
+    muted
+    autoPlay
+    loop
+    playsInline
+    style={{
+  position: "absolute",
+  left: "50%",
+  top: "50%",
+  width: "100%",
+  height: "auto",
+  maxWidth: "100%",
+  maxHeight: "100%",
+  objectFit: "contain",
+  transform: "translate(-50%, -63%)",
+  zIndex: 1
+}}
+
+  />
+)}
+      {videoURL && subtitleText && (
+        <div
+          style={{
+            position: "absolute",
+            left: "5%",
+            right: "5%",
+            bottom: subtitlePosition === "bottom" ? "12%" : "auto",
+            top: subtitlePosition === "top" ? "12%" : "auto",
+            transform: subtitlePosition === "center" ? "translateY(-50%)" : "none",
+           color:
+            subtitleTemplate === "yellow" ? "#FFE500" :
+            subtitleTemplate === "neon" ? "#00E5FF" :
+            subtitleTemplate === "pink" ? "#FF70A6" :
+            subtitleColor,
+            fontSize: `${subtitleFontSize}px`,
+            fontWeight:
+  ["classic", "yellow", "neon", "pink", "podcast", "gaming", "highlight"].includes(subtitleTemplate)
+    ? "bold"
+    : subtitleBold ? "bold" : "normal",
+            textAlign: "center",
+            fontFamily: subtitleTemplate === "cinematic"
+  ? "Georgia, serif"
+  : "Arial, sans-serif",
+fontStyle: subtitleTemplate === "minimal" ? "italic" : "normal",
+textTransform: subtitleTemplate === "gaming" ? "uppercase" : "none",
+letterSpacing: subtitleTemplate === "minimal" ? "1px" : "normal",
+            background:
+  subtitleTemplate === "box" ? subtitleBackground :
+  subtitleTemplate === "highlight" ? "#FFE500" :
+  subtitleTemplate === "podcast" ? "rgba(0,0,0,0.75)" :
+  "transparent",
+            textShadow:
+  subtitleTemplate === "neon"
+    ? "0 0 8px #00E5FF, 0 0 18px #00E5FF"
+    : subtitleTemplate === "gaming"
+    ? "3px 3px 0 #000, -3px -3px 0 #000"
+    : subtitleOutline
+    ? "2px 2px 3px black, -2px -2px 3px black"
+    : "none",
+            zIndex: 5,
+            pointerEvents: "none",
+            padding: subtitleTemplate === "box" || subtitleTemplate === "podcast"
+  ? "8px 14px"
+  : "5px",
+borderRadius: subtitleTemplate === "box" || subtitleTemplate === "podcast"
+  ? "8px"
+  : "0px",
+          }}
+        >
+          {subtitleText}
+        </div>
+      )}
+    </div>
+
+    <p style={{
+      textAlign: "center",
+      color: "#aaa",
+      fontSize: "13px"
+    }}>
+      Preview: {videoLayout}
+    </p>
+  </div>
+</div>
+
 <button onClick={findScenes} disabled={loading || !file}>
   {loading ? "Sedang menganalisis..." : "✨ AI Clip Finder"}
 </button>
